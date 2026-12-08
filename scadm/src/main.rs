@@ -2086,5 +2086,31 @@ mod tests {
             mcast_source_filter_key(&src.octets(), 64, &group.octets()),
             expected
         );
+
+        let group = [239, 1, 1, 1];
+        assert_eq!(
+            mcast_source_filter_key(&[192, 0, 2, 1], 32, &group),
+            [192, 0, 2, 1, 32, 1, 1, 1, 239]
+        );
+        assert_eq!(
+            mcast_source_filter_key(&[0; 4], 0, &group),
+            [0, 0, 0, 0, 0, 1, 1, 1, 239]
+        );
+
+        let src: Ipv6Addr = "2001:db8::2".parse().unwrap();
+        let group: Ipv6Addr = "ff0e::1:1010".parse().unwrap();
+        let rev_group = || group.octets().into_iter().rev();
+        let exact: Vec<u8> = src
+            .octets()
+            .into_iter()
+            .chain([128])
+            .chain(rev_group())
+            .collect();
+        assert_eq!(
+            mcast_source_filter_key(&src.octets(), 128, &group.octets()),
+            exact
+        );
+        let any: Vec<u8> = [0; 17].into_iter().chain(rev_group()).collect();
+        assert_eq!(mcast_source_filter_key(&[0; 16], 0, &group.octets()), any);
     }
 }

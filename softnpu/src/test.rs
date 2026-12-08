@@ -1666,25 +1666,11 @@ fn mcast_nat_v6_tagged() -> Result<(), anyhow::Error> {
 }
 
 fn install_v4_source_filter(pipeline: &mut main_pipeline) {
-    let (key_buf, param_buf) =
-        mcast_source_filter_v4_entry("10.0.0.0", 8, "238.1.1.1");
-    pipeline.add_ingress_mcast_mcast_source_filter_v4_entry(
-        "allow_source",
-        &key_buf,
-        &param_buf,
-        0,
-    );
+    add_source_filter(pipeline, "10.0.0.0", 8, "238.1.1.1");
 }
 
 fn install_v6_source_filter(pipeline: &mut main_pipeline) {
-    let (key_buf, param_buf) =
-        mcast_source_filter_v6_entry("fd00::", 16, "ff0e::99");
-    pipeline.add_ingress_mcast_mcast_source_filter_v6_entry(
-        "allow_source",
-        &key_buf,
-        &param_buf,
-        0,
-    );
+    add_source_filter(pipeline, "fd00::", 16, "ff0e::99");
 }
 
 fn source_filter_copies(
@@ -2159,6 +2145,350 @@ fn mcast_source_filter_v6_inner_denies() -> Result<(), anyhow::Error> {
         "port 2 should not receive copy when v6 source filter denies"
     );
     Ok(())
+}
+
+fn add_source_filter(
+    pipeline: &mut main_pipeline,
+    src: &str,
+    src_prefix_len: u8,
+    group: &str,
+) {
+    match group.parse::<IpAddr>().unwrap() {
+        IpAddr::V4(_) => {
+            let (key_buf, param_buf) =
+                mcast_source_filter_v4_entry(src, src_prefix_len, group);
+            pipeline.add_ingress_mcast_mcast_source_filter_v4_entry(
+                "allow_source",
+                &key_buf,
+                &param_buf,
+                0,
+            );
+        }
+        IpAddr::V6(_) => {
+            let (key_buf, param_buf) =
+                mcast_source_filter_v6_entry(src, src_prefix_len, group);
+            pipeline.add_ingress_mcast_mcast_source_filter_v6_entry(
+                "allow_source",
+                &key_buf,
+                &param_buf,
+                0,
+            );
+        }
+    }
+}
+
+fn remove_source_filter(
+    pipeline: &mut main_pipeline,
+    src: &str,
+    src_prefix_len: u8,
+    group: &str,
+) {
+    match group.parse::<IpAddr>().unwrap() {
+        IpAddr::V4(_) => {
+            let (key_buf, _) =
+                mcast_source_filter_v4_entry(src, src_prefix_len, group);
+            pipeline
+                .remove_ingress_mcast_mcast_source_filter_v4_entry(&key_buf);
+        }
+        IpAddr::V6(_) => {
+            let (key_buf, _) =
+                mcast_source_filter_v6_entry(src, src_prefix_len, group);
+            pipeline
+                .remove_ingress_mcast_mcast_source_filter_v6_entry(&key_buf);
+        }
+    }
+}
+
+fn assert_source_filter_cases(
+    install: fn(&mut main_pipeline),
+    cases: &[(&[u8], bool, &str)],
+) -> Result<(), anyhow::Error> {
+    for (probe, replicated, case) in cases {
+        let (port1, port2) = source_filter_copies(install, probe)?;
+        let expected = usize::from(*replicated);
+        assert_eq!(port1.len(), expected, "port 1 copies: {case}");
+        assert_eq!(port2.len(), expected, "port 2 copies: {case}");
+    }
+    Ok(())
+}
+
+#[test]
+fn mcast_source_filter_keys_match_dpd() {
+    let (key, _) = mcast_source_filter_v4_entry("192.0.2.1", 32, "239.1.1.1");
+    assert_eq!(key, [192, 0, 2, 1, 32, 1, 1, 1, 239]);
+    let (key, _) = mcast_source_filter_v4_entry("0.0.0.0", 0, "239.1.1.1");
+    assert_eq!(key, [0, 0, 0, 0, 0, 1, 1, 1, 239]);
+
+    let dst: Ipv6Addr = "ff0e::1:1010".parse().unwrap();
+    let src: Ipv6Addr = "2001:db8::2".parse().unwrap();
+    let reversed_dst = || dst.octets().into_iter().rev();
+    let (key, _) =
+        mcast_source_filter_v6_entry("2001:db8::2", 128, "ff0e::1:1010");
+    let exact: Vec<u8> = src
+        .octets()
+        .into_iter()
+        .chain([128])
+        .chain(reversed_dst())
+        .collect();
+    assert_eq!(key, exact);
+    let (key, _) = mcast_source_filter_v6_entry("::", 0, "ff0e::1:1010");
+    let any: Vec<u8> = [0; 17].into_iter().chain(reversed_dst()).collect();
+    assert_eq!(key, any);
+}
+
+#[test]
+fn mcast_any_source_and_exact_groups() -> Result<(), anyhow::Error> {
+    let install = |pipeline: &mut main_pipeline| {
+        add_source_filter(pipeline, "0.0.0.0", 0, "238.1.1.1");
+        add_source_filter(pipeline, "10.0.0.1", 32, "238.1.1.2");
+        add_source_filter(pipeline, "::", 0, "ff0e::99");
+        add_source_filter(pipeline, "fd00::1", 128, "ff0e::98");
+    };
+    assert_source_filter_cases(
+        install,
+        &[
+            (
+                &geneve_mcast_v4_pkt(
+                    "fd00:1::1",
+                    "ff0e::1",
+                    "192.168.0.1",
+                    "238.1.1.1",
+                ),
+                true,
+                "v4 any-source group, unlisted source",
+            ),
+            (
+                &geneve_mcast_v4_pkt(
+                    "fd00:1::1",
+                    "ff0e::1",
+                    "10.0.0.1",
+                    "238.1.1.1",
+                ),
+                true,
+                "v4 any-source group, source listed for the exact group",
+            ),
+            (
+                &geneve_mcast_v4_pkt(
+                    "fd00:1::1",
+                    "ff0e::1",
+                    "10.0.0.1",
+                    "238.1.1.2",
+                ),
+                true,
+                "v4 exact group, listed source",
+            ),
+            (
+                &geneve_mcast_v4_pkt(
+                    "fd00:1::1",
+                    "ff0e::1",
+                    "10.0.0.2",
+                    "238.1.1.2",
+                ),
+                false,
+                "v4 exact group, unlisted source",
+            ),
+            (
+                &geneve_mcast_v4_pkt(
+                    "fd00:1::1",
+                    "ff0e::1",
+                    "10.0.0.1",
+                    "238.1.1.3",
+                ),
+                false,
+                "v4 group without entries",
+            ),
+            (
+                &geneve_mcast_v6_inner_pkt(
+                    "fd00:1::1",
+                    "ff0e::1",
+                    "fe80::1",
+                    "ff0e::99",
+                ),
+                true,
+                "v6 any-source group, unlisted source",
+            ),
+            (
+                &geneve_mcast_v6_inner_pkt(
+                    "fd00:1::1",
+                    "ff0e::1",
+                    "fd00::1",
+                    "ff0e::99",
+                ),
+                true,
+                "v6 any-source group, source listed for the exact group",
+            ),
+            (
+                &geneve_mcast_v6_inner_pkt(
+                    "fd00:1::1",
+                    "ff0e::1",
+                    "fd00::1",
+                    "ff0e::98",
+                ),
+                true,
+                "v6 exact group, listed source",
+            ),
+            (
+                &geneve_mcast_v6_inner_pkt(
+                    "fd00:1::1",
+                    "ff0e::1",
+                    "fd00::2",
+                    "ff0e::98",
+                ),
+                false,
+                "v6 exact group, unlisted source",
+            ),
+            (
+                &geneve_mcast_v6_inner_pkt(
+                    "fd00:1::1",
+                    "ff0e::1",
+                    "fd00::1",
+                    "ff0e::97",
+                ),
+                false,
+                "v6 group without entries",
+            ),
+            (
+                &geneve_mcast_v6_inner_pkt(
+                    "fd00:1::1",
+                    "ff0e::1",
+                    "fd00::1",
+                    "fd00::2",
+                ),
+                true,
+                "v6 unicast inner destination",
+            ),
+        ],
+    )
+}
+
+fn add_any_and_exact_entries(pipeline: &mut main_pipeline) {
+    add_source_filter(pipeline, "0.0.0.0", 0, "238.1.1.1");
+    add_source_filter(pipeline, "10.0.0.1", 32, "238.1.1.1");
+    add_source_filter(pipeline, "::", 0, "ff0e::99");
+    add_source_filter(pipeline, "fd00::1", 128, "ff0e::99");
+}
+
+#[test]
+fn mcast_any_and_exact_entries_on_one_group() -> Result<(), anyhow::Error> {
+    let remove_any = |pipeline: &mut main_pipeline| {
+        add_any_and_exact_entries(pipeline);
+        remove_source_filter(pipeline, "0.0.0.0", 0, "238.1.1.1");
+        remove_source_filter(pipeline, "::", 0, "ff0e::99");
+    };
+    let remove_both = |pipeline: &mut main_pipeline| {
+        add_any_and_exact_entries(pipeline);
+        remove_source_filter(pipeline, "10.0.0.1", 32, "238.1.1.1");
+        remove_source_filter(pipeline, "fd00::1", 128, "ff0e::99");
+        remove_source_filter(pipeline, "0.0.0.0", 0, "238.1.1.1");
+        remove_source_filter(pipeline, "::", 0, "ff0e::99");
+    };
+    let listed_v4 =
+        geneve_mcast_v4_pkt("fd00:1::1", "ff0e::1", "10.0.0.1", "238.1.1.1");
+    let unlisted_v4 =
+        geneve_mcast_v4_pkt("fd00:1::1", "ff0e::1", "10.0.0.2", "238.1.1.1");
+    let listed_v6 = geneve_mcast_v6_inner_pkt(
+        "fd00:1::1",
+        "ff0e::1",
+        "fd00::1",
+        "ff0e::99",
+    );
+    let unlisted_v6 = geneve_mcast_v6_inner_pkt(
+        "fd00:1::1",
+        "ff0e::1",
+        "fd00::2",
+        "ff0e::99",
+    );
+
+    assert_source_filter_cases(
+        add_any_and_exact_entries,
+        &[
+            (&listed_v4, true, "both entries, v4 listed source"),
+            (&unlisted_v4, true, "both entries, v4 unlisted source"),
+            (&listed_v6, true, "both entries, v6 listed source"),
+            (&unlisted_v6, true, "both entries, v6 unlisted source"),
+        ],
+    )?;
+    assert_source_filter_cases(
+        remove_any,
+        &[
+            (&listed_v4, true, "any-source removed, v4 listed source"),
+            (
+                &unlisted_v4,
+                false,
+                "any-source removed, v4 unlisted source",
+            ),
+            (&listed_v6, true, "any-source removed, v6 listed source"),
+            (
+                &unlisted_v6,
+                false,
+                "any-source removed, v6 unlisted source",
+            ),
+        ],
+    )?;
+    assert_source_filter_cases(
+        remove_both,
+        &[
+            (&listed_v4, false, "both removed, v4 listed source"),
+            (&unlisted_v4, false, "both removed, v4 unlisted source"),
+            (&listed_v6, false, "both removed, v6 listed source"),
+            (&unlisted_v6, false, "both removed, v6 unlisted source"),
+        ],
+    )
+}
+
+#[test]
+fn mcast_exact_source_is_per_group() -> Result<(), anyhow::Error> {
+    let install = |pipeline: &mut main_pipeline| {
+        add_source_filter(pipeline, "10.0.0.1", 32, "238.1.1.1");
+        add_source_filter(pipeline, "10.0.0.9", 32, "238.1.1.2");
+        add_source_filter(pipeline, "fd00::1", 128, "ff0e::99");
+        add_source_filter(pipeline, "fd00::9", 128, "ff0e::98");
+    };
+    assert_source_filter_cases(
+        install,
+        &[
+            (
+                &geneve_mcast_v4_pkt(
+                    "fd00:1::1",
+                    "ff0e::1",
+                    "10.0.0.1",
+                    "238.1.1.2",
+                ),
+                false,
+                "v4 source listed for another group",
+            ),
+            (
+                &geneve_mcast_v4_pkt(
+                    "fd00:1::1",
+                    "ff0e::1",
+                    "10.0.0.9",
+                    "238.1.1.2",
+                ),
+                true,
+                "v4 source listed for this group",
+            ),
+            (
+                &geneve_mcast_v6_inner_pkt(
+                    "fd00:1::1",
+                    "ff0e::1",
+                    "fd00::1",
+                    "ff0e::98",
+                ),
+                false,
+                "v6 source listed for another group",
+            ),
+            (
+                &geneve_mcast_v6_inner_pkt(
+                    "fd00:1::1",
+                    "ff0e::1",
+                    "fd00::9",
+                    "ff0e::98",
+                ),
+                true,
+                "v6 source listed for this group",
+            ),
+        ],
+    )
 }
 
 // Multicast that misses ingress NAT remains unencapsulated and is dropped
