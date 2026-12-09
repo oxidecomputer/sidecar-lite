@@ -2924,6 +2924,7 @@ dependencies = [
  "bitvec",
  "colored",
  "num",
+ "oxnet",
  "p4-macro",
  "p4rs",
  "pnet",
