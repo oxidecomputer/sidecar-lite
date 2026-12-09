@@ -312,7 +312,7 @@ control nat_ingress(
         key = {
             hdr.ipv4.dst:   exact;
         }
-        actions = { forward_to_sled; NoAction; }
+        actions = { mcast_forward_ipv4_to; NoAction; }
         default_action = NoAction;
     }
 
@@ -320,7 +320,7 @@ control nat_ingress(
         key = {
             hdr.ipv6.dst:   exact;
         }
-        actions = { forward_to_sled; NoAction; }
+        actions = { mcast_forward_ipv6_to; NoAction; }
         default_action = NoAction;
     }
 
@@ -360,6 +360,27 @@ control nat_ingress(
         ingress.forward_tgt = target;
         ingress.forward_vni = vni;
         ingress.forward_mac = mac;
+        ingress.forward_needed = true;
+    }
+
+    // Both mcast_forward actions derive the inner MAC from the packet's
+    // dst (the customer visible group); `target` is the underlay group.
+    action mcast_forward_ipv4_to(bit<128> target, bit<24> vni) {
+        ingress.forward_tgt = target;
+        ingress.forward_vni = vni;
+        // 01:00:5e + zero bit, then the low 23 bits of the group
+        // (RFC 1112 section 6.4).
+        ingress.forward_mac[47:23] = 25w0x0200bc;
+        ingress.forward_mac[22:0] = hdr.ipv4.dst[22:0];
+        ingress.forward_needed = true;
+    }
+
+    action mcast_forward_ipv6_to(bit<128> target, bit<24> vni) {
+        ingress.forward_tgt = target;
+        ingress.forward_vni = vni;
+        // 33:33, then the low 32 bits of the group (RFC 2464 section 7).
+        ingress.forward_mac[47:32] = 16w0x3333;
+        ingress.forward_mac[31:0] = hdr.ipv6.dst[31:0];
         ingress.forward_needed = true;
     }
 
@@ -1064,17 +1085,13 @@ control egress(
             hdr.ethernet.dst[31:0] = hdr.ipv6.dst[31:0];
         }
         if (hdr.ipv4.isValid()) {
-            hdr.ethernet.dst[47:24] = 24w0x01005e;
-            hdr.ethernet.dst[23:16] = hdr.ipv4.dst[23:16];
-            hdr.ethernet.dst[15:0] = hdr.ipv4.dst[15:0];
-            hdr.ethernet.dst[23:23] = 1w0;
+            hdr.ethernet.dst[47:23] = 25w0x0200bc;
+            hdr.ethernet.dst[22:0] = hdr.ipv4.dst[22:0];
         }
         if (hdr.geneve.isValid() == false) {
             if (hdr.inner_ipv4.isValid()) {
-                hdr.ethernet.dst[47:24] = 24w0x01005e;
-                hdr.ethernet.dst[23:16] = hdr.inner_ipv4.dst[23:16];
-                hdr.ethernet.dst[15:0] = hdr.inner_ipv4.dst[15:0];
-                hdr.ethernet.dst[23:23] = 1w0;
+                hdr.ethernet.dst[47:23] = 25w0x0200bc;
+                hdr.ethernet.dst[22:0] = hdr.inner_ipv4.dst[22:0];
             }
             if (hdr.inner_ipv6.isValid()) {
                 hdr.ethernet.dst[47:32] = 16w0x3333;

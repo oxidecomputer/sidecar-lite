@@ -259,8 +259,6 @@ enum Commands {
         target: Ipv6Addr,
         /// VNI to encapsulate packets onto.
         vni: u32,
-        /// Inner-packet L2 destination MAC.
-        mac: MacAddr6,
     },
 
     /// Remove an IPv4 multicast NAT entry.
@@ -277,8 +275,6 @@ enum Commands {
         target: Ipv6Addr,
         /// VNI to encapsulate packets onto.
         vni: u32,
-        /// Inner-packet L2 destination MAC.
-        mac: MacAddr6,
     },
 
     /// Remove an IPv6 multicast NAT entry.
@@ -1085,12 +1081,7 @@ async fn main() {
             .await;
         }
 
-        Commands::AddMcastNat4 {
-            dst,
-            target,
-            vni,
-            ref mac,
-        } => {
+        Commands::AddMcastNat4 { dst, target, vni } => {
             if vni >= 1 << 24 {
                 println!("vni too big, only 24 bits");
                 std::process::exit(1);
@@ -1099,12 +1090,12 @@ async fn main() {
             let mut keyset_data: Vec<u8> = dst.octets().into();
             keyset_data.reverse();
 
-            let parameter_data = forward_to_sled_param(&target, vni, mac);
+            let parameter_data = mcast_forward_param(&target, vni);
 
             send(
                 ManagementRequest::TableAdd(TableAdd {
                     table: NAT_V4_MCAST.into(),
-                    action: "forward_to_sled".into(),
+                    action: "mcast_forward_ipv4_to".into(),
                     keyset_data,
                     parameter_data,
                 }),
@@ -1127,12 +1118,7 @@ async fn main() {
             .await;
         }
 
-        Commands::AddMcastNat6 {
-            dst,
-            target,
-            vni,
-            ref mac,
-        } => {
+        Commands::AddMcastNat6 { dst, target, vni } => {
             if vni >= 1 << 24 {
                 println!("vni too big, only 24 bits");
                 std::process::exit(1);
@@ -1141,12 +1127,12 @@ async fn main() {
             let mut keyset_data: Vec<u8> = dst.octets().into();
             keyset_data.reverse();
 
-            let parameter_data = forward_to_sled_param(&target, vni, mac);
+            let parameter_data = mcast_forward_param(&target, vni);
 
             send(
                 ManagementRequest::TableAdd(TableAdd {
                     table: NAT_V6_MCAST.into(),
-                    action: "forward_to_sled".into(),
+                    action: "mcast_forward_ipv6_to".into(),
                     keyset_data,
                     parameter_data,
                 }),
@@ -1391,18 +1377,13 @@ fn mcast_source_filter_key(
     keyset
 }
 
-/// Build the `forward_to_sled(target, vni, mac)` action parameters for the
-/// multicast NAT tables: the byte-reversed underlay target, the low 24 bits
-/// of the vni, and the byte-reversed inner L2 destination MAC.
-fn forward_to_sled_param(
-    target: &Ipv6Addr,
-    vni: u32,
-    mac: &MacAddr6,
-) -> Vec<u8> {
+/// Build the `mcast_forward_ipv4_to` / `mcast_forward_ipv6_to` (target, vni)
+/// action parameters for the multicast NAT tables: the byte-reversed underlay
+/// target and the low 24 bits of the vni.
+fn mcast_forward_param(target: &Ipv6Addr, vni: u32) -> Vec<u8> {
     let mut param: Vec<u8> = target.octets().into();
     param.reverse();
     param.extend_from_slice(&vni.to_le_bytes()[0..3]);
-    param.extend(mac.as_bytes().iter().rev());
     param
 }
 
@@ -1731,11 +1712,8 @@ fn dump_nat_mcast_entry(e: &TableEntry) {
         .map(|a| a.to_string())
         .unwrap_or("?".into());
 
-    let target = match get_addr_vni_mac(&e.parameter_data) {
-        Some((addr, vni, m)) => format!(
-            "{} {}/{:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
-            addr, vni, m[5], m[4], m[3], m[2], m[1], m[0],
-        ),
+    let target = match get_addr_vni(&e.parameter_data) {
+        Some((addr, vni)) => format!("{addr} {vni}"),
         None => "?".into(),
     };
 
@@ -1841,18 +1819,32 @@ fn get_addr_subnet(data: &[u8]) -> Option<(IpAddr, u8)> {
 
 fn get_addr_vni_mac(data: &[u8]) -> Option<(IpAddr, u32, [u8; 6])> {
     match data.len() {
-        13 => Some((
-            get_addr(&data[..4], false)?,
-            u32::from_le_bytes([data[4], data[5], data[6], 0]),
-            data[7..13].try_into().ok()?,
-        )),
-        25 => Some((
-            get_addr(&data[..16], false)?,
-            u32::from_le_bytes([data[16], data[17], data[18], 0]),
-            data[19..25].try_into().ok()?,
-        )),
+        13 | 25 => {
+            let (addr_vni, mac) = data.split_at(data.len() - 6);
+            let (addr, vni) = get_addr_vni(addr_vni)?;
+            Some((addr, vni, mac.try_into().ok()?))
+        }
         _ => {
             println!("expected [address, vni, mac], found: {data:x?}");
+            None
+        }
+    }
+}
+
+fn get_addr_vni(data: &[u8]) -> Option<(IpAddr, u32)> {
+    match data.len() {
+        // IPv4 address (4) + vni (3).
+        7 => Some((
+            get_addr(&data[..4], false)?,
+            u32::from_le_bytes([data[4], data[5], data[6], 0]),
+        )),
+        // IPv6 address (16) + vni (3), e.g., mcast_forward_ipv{4,6}_to.
+        19 => Some((
+            get_addr(&data[..16], false)?,
+            u32::from_le_bytes([data[16], data[17], data[18], 0]),
+        )),
+        _ => {
+            println!("expected [address, vni], found: {data:x?}");
             None
         }
     }
@@ -2052,17 +2044,50 @@ mod tests {
     }
 
     #[test]
-    fn forward_to_sled_param_matches_sidecar() {
+    fn mcast_forward_param_matches_sidecar() {
         let target: Ipv6Addr = "fd00:1::1".parse().unwrap();
         let vni: u64 = 0x12_3456;
 
         let mut expected = u128::from(target).to_le_bytes().to_vec();
         expected.extend_from_slice(&vni.to_le_bytes()[..3]);
-        expected.extend_from_slice(&MAC_U64.to_le_bytes()[..6]);
 
-        let param = forward_to_sled_param(&target, vni as u32, &MAC);
-        assert_eq!(param.len(), 25);
+        let param = mcast_forward_param(&target, vni as u32);
+        assert_eq!(param.len(), 19);
         assert_eq!(param, expected);
+    }
+
+    #[test]
+    fn get_addr_vni_decodes_action_params() {
+        let target: Ipv6Addr = "fd00:1::1".parse().unwrap();
+        let param = mcast_forward_param(&target, 0x12_3456);
+        assert_eq!(get_addr_vni(&param), Some((IpAddr::V6(target), 0x12_3456)));
+        assert_eq!(get_addr_vni(&param[..18]), None);
+
+        let mut with_mac = param.clone();
+        with_mac.extend_from_slice(&MAC_U64.to_le_bytes()[..6]);
+        assert_eq!(
+            get_addr_vni_mac(&with_mac),
+            Some((
+                IpAddr::V6(target),
+                0x12_3456,
+                MAC_U64.to_le_bytes()[..6].try_into().unwrap()
+            ))
+        );
+
+        let v4: Ipv4Addr = "192.0.2.1".parse().unwrap();
+        let mut v4_param: Vec<u8> = v4.octets().into();
+        v4_param.reverse();
+        v4_param.extend_from_slice(&[0x56, 0x34, 0x12]);
+        v4_param.extend_from_slice(&MAC_U64.to_le_bytes()[..6]);
+        assert_eq!(v4_param.len(), 13);
+        assert_eq!(
+            get_addr_vni_mac(&v4_param),
+            Some((
+                IpAddr::V4(v4),
+                0x12_3456,
+                MAC_U64.to_le_bytes()[..6].try_into().unwrap()
+            ))
+        );
     }
 
     #[test]

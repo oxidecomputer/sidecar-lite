@@ -1,4 +1,5 @@
 use crate::main_pipeline;
+use oxnet::MulticastMac;
 use p4_test::softnpu::{
     OuterPhy, OwnedFrame, SoftNpu, TxFrame, EXPECT_FRAMES_TIMEOUT,
 };
@@ -1201,12 +1202,10 @@ fn mcast_ttl_pipeline() -> main_pipeline {
     let mut pipeline = main_pipeline::new(2);
     pipeline_init(&mut pipeline);
 
-    let mac = [0x0a, 0x0a, 0x0a, 0x0a, 0x0a, 0x0a];
-
     let (key_buf, param_buf) =
-        nat_mcast_v4_entry("238.1.1.1", UNDERLAY_MCAST_DST, 77, mac);
+        nat_mcast_v4_entry("238.1.1.1", UNDERLAY_MCAST_DST, 77);
     pipeline.add_ingress_nat_nat_v4_mcast_entry(
-        "forward_to_sled",
+        "mcast_forward_ipv4_to",
         &key_buf,
         &param_buf,
         0,
@@ -1222,9 +1221,9 @@ fn mcast_ttl_pipeline() -> main_pipeline {
 
     for group in ["ff0e::1", "ff01::1"] {
         let (key_buf, param_buf) =
-            nat_mcast_v6_entry(group, UNDERLAY_MCAST_DST, 77, mac);
+            nat_mcast_v6_entry(group, UNDERLAY_MCAST_DST, 77);
         pipeline.add_ingress_nat_nat_v6_mcast_entry(
-            "forward_to_sled",
+            "mcast_forward_ipv6_to",
             &key_buf,
             &param_buf,
             0,
@@ -1532,7 +1531,12 @@ fn scrimlet_ipv6_mcast_hop_limit1_forwarded() -> Result<(), anyhow::Error> {
 // Assert a received frame payload is a geneve-over-IPv6 packet encapsulated
 // toward `target` carrying `vni`, i.e. the end-user multicast packet was
 // NAT-encapsulated to its underlay group.
-fn assert_nat_encap(payload: &[u8], target: &str, vni: u32) {
+fn assert_nat_encap(
+    payload: &[u8],
+    target: &str,
+    vni: u32,
+    inner_dst: [u8; 6],
+) {
     let ip = Ipv6Packet::new(payload).expect("outer IPv6 header");
     assert_eq!(
         ip.get_destination(),
@@ -1561,6 +1565,11 @@ fn assert_nat_encap(payload: &[u8], target: &str, vni: u32) {
         MacAddr::zero(),
         "inner ethernet source zeroed"
     );
+    assert_eq!(
+        inner_eth.get_destination(),
+        MacAddr::from(inner_dst),
+        "inner ethernet destination is the group MAC"
+    );
 }
 
 fn assert_mcast_nat_encap(
@@ -1568,6 +1577,7 @@ fn assert_mcast_nat_encap(
     ethertype: u16,
     frame: &[u8],
     vni: u32,
+    inner_dst: [u8; 6],
 ) -> Result<(), anyhow::Error> {
     let mut pipeline = main_pipeline::new(2);
     pipeline_init(&mut pipeline);
@@ -1586,7 +1596,7 @@ fn assert_mcast_nat_encap(
 
     wait_for(|| phy0.recv_buffer_len() > 0, "NAT-encapped mcast packet");
     let fs = phy0.recv();
-    assert_nat_encap(&fs[0].payload, "fd00:1::1", vni);
+    assert_nat_encap(&fs[0].payload, "fd00:1::1", vni, inner_dst);
     Ok(())
 }
 
@@ -1597,16 +1607,22 @@ fn assert_mcast_nat_encap(
 fn mcast_nat_v4_untagged() -> Result<(), anyhow::Error> {
     let install = |p: &mut main_pipeline| {
         let (key_buf, param_buf) =
-            nat_mcast_v4_entry("224.1.1.1", "fd00:1::1", 4444, [0x0a; 6]);
+            nat_mcast_v4_entry("239.129.1.1", "fd00:1::1", 4444);
         p.add_ingress_nat_nat_v4_mcast_entry(
-            "forward_to_sled",
+            "mcast_forward_ipv4_to",
             &key_buf,
             &param_buf,
             0,
         );
     };
-    let l3 = ipv4_mcast_l3("10.0.0.1", "224.1.1.1");
-    assert_mcast_nat_encap(install, ETHERTYPE_IPV4, &l3, 4444)
+    let l3 = ipv4_mcast_l3("10.0.0.1", "239.129.1.1");
+    assert_mcast_nat_encap(
+        install,
+        ETHERTYPE_IPV4,
+        &l3,
+        4444,
+        [0x01, 0x00, 0x5e, 0x01, 0x01, 0x01],
+    )
 }
 
 // A VLAN-tagged IPv4 end-user multicast packet hits `nat_v4_mcast` based on
@@ -1615,17 +1631,23 @@ fn mcast_nat_v4_untagged() -> Result<(), anyhow::Error> {
 fn mcast_nat_v4_tagged() -> Result<(), anyhow::Error> {
     let install = |p: &mut main_pipeline| {
         let (key_buf, param_buf) =
-            nat_mcast_v4_entry("224.2.2.2", "fd00:1::1", 5555, [0x0a; 6]);
+            nat_mcast_v4_entry("239.130.2.2", "fd00:1::1", 5555);
         p.add_ingress_nat_nat_v4_mcast_entry(
-            "forward_to_sled",
+            "mcast_forward_ipv4_to",
             &key_buf,
             &param_buf,
             0,
         );
     };
-    let l3 = ipv4_mcast_l3("10.0.0.1", "224.2.2.2");
+    let l3 = ipv4_mcast_l3("10.0.0.1", "239.130.2.2");
     let frame = vlan_tagged(10, ETHERTYPE_IPV4, &l3);
-    assert_mcast_nat_encap(install, ETHERTYPE_VLAN, &frame, 5555)
+    assert_mcast_nat_encap(
+        install,
+        ETHERTYPE_VLAN,
+        &frame,
+        5555,
+        [0x01, 0x00, 0x5e, 0x02, 0x02, 0x02],
+    )
 }
 
 // An untagged IPv6 end-user multicast packet hits `nat_v6_mcast` and
@@ -1634,16 +1656,22 @@ fn mcast_nat_v4_tagged() -> Result<(), anyhow::Error> {
 fn mcast_nat_v6_untagged() -> Result<(), anyhow::Error> {
     let install = |p: &mut main_pipeline| {
         let (key_buf, param_buf) =
-            nat_mcast_v6_entry("ff0e::1", "fd00:1::1", 6666, [0x0a; 6]);
+            nat_mcast_v6_entry("ff0e::1234:5678", "fd00:1::1", 6666);
         p.add_ingress_nat_nat_v6_mcast_entry(
-            "forward_to_sled",
+            "mcast_forward_ipv6_to",
             &key_buf,
             &param_buf,
             0,
         );
     };
-    let l3 = ipv6_mcast_l3("fd00:2::1", "ff0e::1");
-    assert_mcast_nat_encap(install, ETHERTYPE_IPV6, &l3, 6666)
+    let l3 = ipv6_mcast_l3("fd00:2::1", "ff0e::1234:5678");
+    assert_mcast_nat_encap(
+        install,
+        ETHERTYPE_IPV6,
+        &l3,
+        6666,
+        [0x33, 0x33, 0x12, 0x34, 0x56, 0x78],
+    )
 }
 
 // A VLAN-tagged IPv6 end-user multicast packet hits `nat_v6_mcast` based on
@@ -1652,17 +1680,23 @@ fn mcast_nat_v6_untagged() -> Result<(), anyhow::Error> {
 fn mcast_nat_v6_tagged() -> Result<(), anyhow::Error> {
     let install = |p: &mut main_pipeline| {
         let (key_buf, param_buf) =
-            nat_mcast_v6_entry("ff0e::2", "fd00:1::1", 7000, [0x0a; 6]);
+            nat_mcast_v6_entry("ff0e::8765:4321", "fd00:1::1", 7000);
         p.add_ingress_nat_nat_v6_mcast_entry(
-            "forward_to_sled",
+            "mcast_forward_ipv6_to",
             &key_buf,
             &param_buf,
             0,
         );
     };
-    let l3 = ipv6_mcast_l3("fd00:2::1", "ff0e::2");
+    let l3 = ipv6_mcast_l3("fd00:2::1", "ff0e::8765:4321");
     let frame = vlan_tagged(10, ETHERTYPE_IPV6, &l3);
-    assert_mcast_nat_encap(install, ETHERTYPE_VLAN, &frame, 7000)
+    assert_mcast_nat_encap(
+        install,
+        ETHERTYPE_VLAN,
+        &frame,
+        7000,
+        [0x33, 0x33, 0x87, 0x65, 0x43, 0x21],
+    )
 }
 
 fn install_v4_source_filter(pipeline: &mut main_pipeline) {
@@ -2029,14 +2063,10 @@ fn mcast_nat_v4_drops_bad_dst_mac() -> Result<(), anyhow::Error> {
     let mut pipeline = main_pipeline::new(2);
     pipeline_init(&mut pipeline);
 
-    let (key_buf, param_buf) = nat_mcast_v4_entry(
-        "224.1.1.1",
-        "fd00:1::1",
-        4444,
-        [0x0a, 0x0a, 0x0a, 0x0a, 0x0a, 0x0a],
-    );
+    let (key_buf, param_buf) =
+        nat_mcast_v4_entry("224.1.1.1", "fd00:1::1", 4444);
     pipeline.add_ingress_nat_nat_v4_mcast_entry(
-        "forward_to_sled",
+        "mcast_forward_ipv4_to",
         &key_buf,
         &param_buf,
         0,
@@ -2433,7 +2463,7 @@ fn mcast_egress_decap() -> Result<(), anyhow::Error> {
     pipeline_init(&mut pipeline);
 
     let (key_buf, param_buf) =
-        mcast_source_filter_v4_entry("10.0.0.0", 8, "238.1.1.1");
+        mcast_source_filter_v4_entry("10.0.0.0", 8, "238.129.1.1");
     pipeline.add_ingress_mcast_mcast_source_filter_v4_entry(
         "allow_source",
         &key_buf,
@@ -2467,12 +2497,13 @@ fn mcast_egress_decap() -> Result<(), anyhow::Error> {
 
     npu.run();
 
-    // Send with mcast_tag=2 (Both) so egress decap applies.
-    let ip_data = geneve_mcast_v4_pkt_repl(
+    // Send with mcast_tag=2 (Both), applying egress decap.
+    let mut inner = inner_mcast_v4_frame("10.0.0.1", "238.129.1.1");
+    inner[..6].copy_from_slice(&[0x02, 0x00, 0x00, 0x00, 0x00, 0x01]);
+    let ip_data = wrap_geneve(
         "fd00:1::1",
         UNDERLAY_MCAST_DST,
-        "10.0.0.1",
-        "238.1.1.1",
+        &inner,
         Some(MCAST_TAG_UNDERLAY_EXTERNAL),
     );
     phy0.send(&[TxFrame::new(
@@ -2508,6 +2539,14 @@ fn mcast_egress_decap() -> Result<(), anyhow::Error> {
         3,
         "port 1 keeps mcast option from sender"
     );
+    let opts_len = 4 * geneve1.get_options_len() as usize;
+    let inner_eth1 = EthernetPacket::new(&geneve1.payload()[opts_len..])
+        .expect("port 1 inner ethernet header");
+    assert_eq!(
+        inner_eth1.get_destination(),
+        MacAddr::new(0x02, 0x00, 0x00, 0x00, 0x00, 0x01),
+        "port 1 inner eth dst untouched while encapsulated"
+    );
 
     // Port 2: decapped to inner IPv4.
     let fs2 = phy2.recv();
@@ -2519,12 +2558,12 @@ fn mcast_egress_decap() -> Result<(), anyhow::Error> {
 
     // Decap must restore inner ethernet MACs, not keep underlay MACs.
     //
-    // Inner dst: 01:00:5e:01:01:01 (derived from 238.1.1.1).
-    // Inner src: aa:bb:cc:dd:ee:ff (set by geneve_mcast_v4_pkt).
+    // Inner dst: 01:00:5e:01:01:01 (derived from 238.129.1.1).
+    // Inner src: aa:bb:cc:dd:ee:ff (set by inner_mcast_v4_frame).
     assert_eq!(
         f2.dst,
         [0x01, 0x00, 0x5e, 0x01, 0x01, 0x01],
-        "decap restores inner eth dst (multicast MAC)"
+        "egress rewrites inner eth dst from the group"
     );
     assert_eq!(
         f2.src,
@@ -2548,7 +2587,7 @@ fn mcast_egress_decap() -> Result<(), anyhow::Error> {
     );
     assert_eq!(
         inner_ip.get_destination(),
-        "238.1.1.1".parse::<std::net::Ipv4Addr>().unwrap(),
+        "238.129.1.1".parse::<std::net::Ipv4Addr>().unwrap(),
         "inner dst preserved after decap",
     );
 
@@ -3508,42 +3547,32 @@ fn nat4_entry(
     (key_buf, param_buf)
 }
 
-// `forward_to_sled(target, vni, mac)` action parameter buffer, which is shared
-// by the unicast and multicast NAT tables. `target` is the underlay group the
-// end-user packet is NAT-encapsulated toward.
-fn forward_to_sled_param(target: &str, vni: u32, mac: [u8; 6]) -> Vec<u8> {
+// `mcast_forward_ipv4_to` / `mcast_forward_ipv6_to` (target, vni) action
+// parameter buffer for the multicast NAT tables. `target` is the underlay group
+// the end-user packet is NAT-encapsulated toward. The action derives the inner
+// MAC from the group address.
+fn mcast_forward_param(target: &str, vni: u32) -> Vec<u8> {
     let target: Ipv6Addr = target.parse().unwrap();
     let mut param = target.octets().to_vec();
     param.reverse();
     param.extend_from_slice(&vni.to_le_bytes()[..3]);
-    param.extend_from_slice(&mac);
     param
 }
 
 // `nat_v4_mcast` entry, which is keyed on (ipv4.dst).
-fn nat_mcast_v4_entry(
-    dst: &str,
-    target: &str,
-    vni: u32,
-    mac: [u8; 6],
-) -> (Vec<u8>, Vec<u8>) {
+fn nat_mcast_v4_entry(dst: &str, target: &str, vni: u32) -> (Vec<u8>, Vec<u8>) {
     let dst: Ipv4Addr = dst.parse().unwrap();
     let mut key_buf = dst.octets().to_vec();
     key_buf.reverse();
-    (key_buf, forward_to_sled_param(target, vni, mac))
+    (key_buf, mcast_forward_param(target, vni))
 }
 
 // `nat_v6_mcast` entry, which is keyed on (ipv6.dst).
-fn nat_mcast_v6_entry(
-    dst: &str,
-    target: &str,
-    vni: u32,
-    mac: [u8; 6],
-) -> (Vec<u8>, Vec<u8>) {
+fn nat_mcast_v6_entry(dst: &str, target: &str, vni: u32) -> (Vec<u8>, Vec<u8>) {
     let dst: Ipv6Addr = dst.parse().unwrap();
     let mut key_buf = dst.octets().to_vec();
     key_buf.reverse();
-    (key_buf, forward_to_sled_param(target, vni, mac))
+    (key_buf, mcast_forward_param(target, vni))
 }
 
 // Destination MAC for a test frame.
@@ -3558,14 +3587,15 @@ fn l2_dst(unicast: [u8; 6], ethertype: u16, data: &[u8]) -> [u8; 6] {
         (ethertype, data)
     };
 
-    match ethertype {
-        ETHERTYPE_IPV4 if l3[16] & 0xf0 == 0xe0 => {
-            [0x01, 0x00, 0x5e, l3[17] & 0x7f, l3[18], l3[19]]
-        }
-        ETHERTYPE_IPV6 if l3[24] == 0xff => {
-            [0x33, 0x33, l3[36], l3[37], l3[38], l3[39]]
-        }
-        _ => unicast,
+    let dst: IpAddr = match ethertype {
+        ETHERTYPE_IPV4 => Ipv4Packet::new(l3).unwrap().get_destination().into(),
+        ETHERTYPE_IPV6 => Ipv6Packet::new(l3).unwrap().get_destination().into(),
+        _ => return unicast,
+    };
+    if dst.is_multicast() {
+        dst.derive_multicast_mac()
+    } else {
+        unicast
     }
 }
 
@@ -3849,17 +3879,9 @@ fn inner_mcast_v4_frame(src: &str, dst: &str) -> Vec<u8> {
     inner_ip.set_checksum(csum);
 
     let d: Ipv4Addr = dst.parse().unwrap();
-    let o = d.octets();
     let mut eth_data = vec![0u8; 14 + inner_ip_data.len()];
     let mut eth = MutableEthernetPacket::new(&mut eth_data).unwrap();
-    eth.set_destination(MacAddr::new(
-        0x01,
-        0x00,
-        0x5e,
-        o[1] & 0x7f,
-        o[2],
-        o[3],
-    ));
+    eth.set_destination(MacAddr::from(d.derive_multicast_mac()));
     eth.set_source(MacAddr::new(0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff));
     eth.set_ethertype(EtherType(ETHERTYPE_IPV4));
     eth.set_payload(&inner_ip_data);
@@ -3882,10 +3904,9 @@ fn inner_mcast_v6_frame(src: &str, dst: &str) -> Vec<u8> {
     inner_ip.set_payload(&icmpv6_data);
 
     let d: Ipv6Addr = dst.parse().unwrap();
-    let o = d.octets();
     let mut eth_data = vec![0u8; 14 + inner_ip_data.len()];
     let mut eth = MutableEthernetPacket::new(&mut eth_data).unwrap();
-    eth.set_destination(MacAddr::new(0x33, 0x33, o[12], o[13], o[14], o[15]));
+    eth.set_destination(MacAddr::from(d.derive_multicast_mac()));
     eth.set_source(MacAddr::new(0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff));
     eth.set_ethertype(EtherType(ETHERTYPE_IPV6));
     eth.set_payload(&inner_ip_data);

@@ -21,6 +21,7 @@ tokio = { version = "1", features = ["full"] }
 errno = "0.3"
 num = { version = "0.4.3", features = ["num-bigint"] }
 macaddr = { git = "https://github.com/luqmana/rust-macaddr", branch = "leading-zeros", version = "1.0.1" }
+oxnet = { version = "0.1.6", default-features = false }
 bitvec = "1.0"
 colored = "3.1"
 anyhow = "1"
