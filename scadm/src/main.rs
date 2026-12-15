@@ -632,13 +632,7 @@ async fn main() {
             keyset_data.extend_from_slice(&begin.to_le_bytes());
             keyset_data.extend_from_slice(&end.to_le_bytes());
 
-            let mut parameter_data: Vec<u8> = target.octets().into();
-            parameter_data.reverse();
-            let vni_bits = vni.to_le_bytes();
-            parameter_data.extend_from_slice(&vni_bits[0..3]);
-            let mut mac = mac.as_bytes().to_vec();
-            mac.reverse();
-            parameter_data.extend_from_slice(&mac);
+            let parameter_data = forward_to_sled_param(&target, vni, mac);
 
             send(
                 ManagementRequest::TableAdd(TableAdd {
@@ -686,13 +680,7 @@ async fn main() {
             keyset_data.extend_from_slice(&begin.to_le_bytes());
             keyset_data.extend_from_slice(&end.to_le_bytes());
 
-            let mut parameter_data: Vec<u8> = target.octets().into();
-            parameter_data.reverse();
-            let vni_bits = vni.to_le_bytes();
-            parameter_data.extend_from_slice(&vni_bits[0..3]);
-            let mut mac = mac.as_bytes().to_vec();
-            mac.reverse();
-            parameter_data.extend_from_slice(&mac);
+            let parameter_data = forward_to_sled_param(&target, vni, mac);
 
             send(
                 ManagementRequest::TableAdd(TableAdd {
@@ -1379,11 +1367,24 @@ fn mcast_source_filter_key(
 
 /// Build the `mcast_forward_ipv4_to` / `mcast_forward_ipv6_to` (target, vni)
 /// action parameters for the multicast NAT tables: the byte-reversed underlay
-/// target and the low 24 bits of the vni.
+/// target and the 24-bit vni.
 fn mcast_forward_param(target: &Ipv6Addr, vni: u32) -> Vec<u8> {
     let mut param: Vec<u8> = target.octets().into();
     param.reverse();
     param.extend_from_slice(&vni.to_le_bytes()[0..3]);
+    param
+}
+
+/// Build the `forward_to_sled(target, vni, mac)` action parameters for the
+/// unicast NAT tables: the [`mcast_forward_param`] layout followed by the
+/// byte-reversed inner L2 destination MAC.
+fn forward_to_sled_param(
+    target: &Ipv6Addr,
+    vni: u32,
+    mac: &MacAddr6,
+) -> Vec<u8> {
+    let mut param = mcast_forward_param(target, vni);
+    param.extend(mac.as_bytes().iter().rev());
     param
 }
 
@@ -2063,8 +2064,7 @@ mod tests {
         assert_eq!(get_addr_vni(&param), Some((IpAddr::V6(target), 0x12_3456)));
         assert_eq!(get_addr_vni(&param[..18]), None);
 
-        let mut with_mac = param.clone();
-        with_mac.extend_from_slice(&MAC_U64.to_le_bytes()[..6]);
+        let with_mac = forward_to_sled_param(&target, 0x12_3456, &MAC);
         assert_eq!(
             get_addr_vni_mac(&with_mac),
             Some((

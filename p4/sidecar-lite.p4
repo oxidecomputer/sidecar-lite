@@ -370,7 +370,8 @@ control nat_ingress(
         ingress.forward_vni = vni;
         // 01:00:5e + zero bit, then the low 23 bits of the group
         // (RFC 1112 section 6.4).
-        ingress.forward_mac[47:23] = 25w0x0200bc;
+        ingress.forward_mac[47:24] = 24w0x01005e;
+        ingress.forward_mac[23:23] = 1w0;
         ingress.forward_mac[22:0] = hdr.ipv4.dst[22:0];
         ingress.forward_needed = true;
     }
@@ -1085,12 +1086,14 @@ control egress(
             hdr.ethernet.dst[31:0] = hdr.ipv6.dst[31:0];
         }
         if (hdr.ipv4.isValid()) {
-            hdr.ethernet.dst[47:23] = 25w0x0200bc;
+            hdr.ethernet.dst[47:24] = 24w0x01005e;
+            hdr.ethernet.dst[23:23] = 1w0;
             hdr.ethernet.dst[22:0] = hdr.ipv4.dst[22:0];
         }
         if (hdr.geneve.isValid() == false) {
             if (hdr.inner_ipv4.isValid()) {
-                hdr.ethernet.dst[47:23] = 25w0x0200bc;
+                hdr.ethernet.dst[47:24] = 24w0x01005e;
+                hdr.ethernet.dst[23:23] = 1w0;
                 hdr.ethernet.dst[22:0] = hdr.inner_ipv4.dst[22:0];
             }
             if (hdr.inner_ipv6.isValid()) {
