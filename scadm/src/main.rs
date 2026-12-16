@@ -1820,7 +1820,7 @@ fn get_addr_subnet(data: &[u8]) -> Option<(IpAddr, u8)> {
 
 fn get_addr_vni_mac(data: &[u8]) -> Option<(IpAddr, u32, [u8; 6])> {
     match data.len() {
-        13 | 25 => {
+        25 => {
             let (addr_vni, mac) = data.split_at(data.len() - 6);
             let (addr, vni) = get_addr_vni(addr_vni)?;
             Some((addr, vni, mac.try_into().ok()?))
@@ -1834,11 +1834,6 @@ fn get_addr_vni_mac(data: &[u8]) -> Option<(IpAddr, u32, [u8; 6])> {
 
 fn get_addr_vni(data: &[u8]) -> Option<(IpAddr, u32)> {
     match data.len() {
-        // IPv4 address (4) + vni (3).
-        7 => Some((
-            get_addr(&data[..4], false)?,
-            u32::from_le_bytes([data[4], data[5], data[6], 0]),
-        )),
         // IPv6 address (16) + vni (3), e.g., mcast_forward_ipv{4,6}_to.
         19 => Some((
             get_addr(&data[..16], false)?,
@@ -2069,21 +2064,6 @@ mod tests {
             get_addr_vni_mac(&with_mac),
             Some((
                 IpAddr::V6(target),
-                0x12_3456,
-                MAC_U64.to_le_bytes()[..6].try_into().unwrap()
-            ))
-        );
-
-        let v4: Ipv4Addr = "192.0.2.1".parse().unwrap();
-        let mut v4_param: Vec<u8> = v4.octets().into();
-        v4_param.reverse();
-        v4_param.extend_from_slice(&[0x56, 0x34, 0x12]);
-        v4_param.extend_from_slice(&MAC_U64.to_le_bytes()[..6]);
-        assert_eq!(v4_param.len(), 13);
-        assert_eq!(
-            get_addr_vni_mac(&v4_param),
-            Some((
-                IpAddr::V4(v4),
                 0x12_3456,
                 MAC_U64.to_le_bytes()[..6].try_into().unwrap()
             ))
