@@ -5,7 +5,10 @@ parser parse(
     out headers_t hdr,
     inout ingress_metadata_t ingress,
 ){
+
     state start {
+        // Return pass with the drop indicator (0x8001).
+        if (ingress.port == 16w0x8001) { transition accept; }
         pkt.extract(hdr.ethernet);
         if (hdr.ethernet.ether_type == 16w0x0800) { transition ipv4; }
         if (hdr.ethernet.ether_type == 16w0x88cc) { transition lldp; }

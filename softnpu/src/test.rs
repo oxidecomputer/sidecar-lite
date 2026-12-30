@@ -311,7 +311,7 @@ fn pipeline_init(pipeline: &mut main_pipeline) {
         .add_ingress_mac_mac_rewrite_entry("rewrite", &key_buf, &param_buf, 0);
 }
 
-fn sentinel_route_v4(pipeline: &mut main_pipeline, port: u16) -> String {
+pub(crate) fn sentinel_route_v4(pipeline: &mut main_pipeline, port: u16) -> String {
     let idx = 200 + port;
     let prefix = format!("9.9.{port}.0");
     let gw = format!("1.2.{port}.254");

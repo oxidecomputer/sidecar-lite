@@ -18,6 +18,9 @@ struct ingress_metadata_t {
     // Used as mutable scratchpad shared between parser states.
     bit<6> geneve_chunks;
     geneve_opt_h curr_opt;
+
+    // Set by dispatch: id of the user program this packet jumps to (0 = none).
+    bit<16> user_program;
 }
 
 struct egress_metadata_t {
@@ -44,4 +47,9 @@ struct egress_metadata_t {
 
 extern Checksum {
     bit<16> run<T>(in T data);
+}
+
+// Sets egress.port = 0x8000 + program_id; the runtime hands the packet to that user program.
+extern ResubmitExec {
+    void jump(inout egress_metadata_t egress, bit<16> program_id);
 }

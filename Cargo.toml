@@ -9,6 +9,7 @@ resolver = "2"
 p4rs = { git = "https://github.com/oxidecomputer/p4", branch = "main" }
 p4-macro = { git = "https://github.com/oxidecomputer/p4", branch = "main" }
 p4-test = { package = "tests", git = "https://github.com/oxidecomputer/p4", branch = "main" }
+
 usdt = { git = "https://github.com/oxidecomputer/usdt" }
 
 base64 = { version = "0.22" }
@@ -27,3 +28,9 @@ anyhow = "1"
 pnet = "0.35"
 pnet_macros = "0.35"
 pnet_macros_support = "0.35"
+
+# Local development: use the p4 checkout with ResubmitExec / dynamic_softnpu.
+[patch."https://github.com/oxidecomputer/p4"]
+p4rs     = { path = "../src/p4/lang/p4rs" }
+p4-macro = { path = "../src/p4/lang/p4-macro" }
+tests    = { path = "../src/p4/test" }

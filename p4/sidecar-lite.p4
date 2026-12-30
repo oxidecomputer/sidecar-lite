@@ -11,22 +11,74 @@ SoftNPU(
     egress()
 ) main;
 
+control user_program_dispatch (
+    inout headers_t hdr,
+    inout ingress_metadata_t ingress,
+    inout egress_metadata_t egress,
+) {
+    ResubmitExec() rex;
+
+    action set_user_program_id(bit<16> program_id) {
+        ingress.user_program = program_id;
+    }
+
+    // Dispatch: which user program (if any) sees this packet.
+    // Wildcard fields for headers the packet won't have (e.g. tcp on a udp flow).
+    table program_jump {
+        key = {
+            hdr.vlan.vid:     ternary;
+            hdr.ethernet.src: ternary;
+            hdr.ethernet.dst: ternary;
+            hdr.ipv4.src:     ternary;
+            hdr.ipv4.dst:     ternary;
+            hdr.ipv6.src:     ternary;
+            hdr.ipv6.dst:     ternary;
+            hdr.udp.src_port: ternary;
+            hdr.udp.dst_port: ternary;
+            hdr.tcp.src_port: ternary;
+            hdr.tcp.dst_port: ternary;
+        }
+        actions = {
+            set_user_program_id;
+            NoAction;
+        }
+        default_action = NoAction;
+    }
+    apply {
+        ingress.user_program = 16w0;
+        program_jump.apply();
+
+        if (ingress.user_program != 16w0) {
+            rex.jump(egress, ingress.user_program);
+        }
+    }
+}
+
 control ingress(
     inout headers_t hdr,
     inout ingress_metadata_t ingress,
     inout egress_metadata_t egress,
 ) {
-    attached()      attached;
-    local()         local;
-    router()        router;
-    nat_ingress()   nat;
-    resolver()      resolver;
-    mac_rewrite()   mac;
-    proxy_arp()     pxarp;
-    mcast_ingress() mcast;
-    ipv4_ttl_decrement() ttl_dec;
+    attached()              attached;
+    local()                 local;
+    router()                router;
+    nat_ingress()           nat;
+    resolver()              resolver;
+    mac_rewrite()           mac;
+    proxy_arp()             pxarp;
+    mcast_ingress()         mcast;
+    ipv4_ttl_decrement()    ttl_dec;
+    user_program_dispatch() dispatch;
 
     apply {
+        // Return pass, drop. 
+        // The user program returned 1, so ingress.port = 0x8001.
+        // The parser skipped this packet, so no headers are valid.
+        if (ingress.port == 16w0x8001) {
+            egress.drop = true;
+            return;
+        }
+
         //
         // Check if this is a packet coming from the scrimlet. If so just
         // forward it out the source port indicated by the sidecar header.
@@ -111,6 +163,17 @@ control ingress(
                 attached.apply(ingress, hdr);
             }
             if (hdr.geneve.isValid() == false) {
+                // First pass only (0x8000 flag clear). 
+                // A flow with a rule jumps to its user program and stops here. 
+                // It returns as 0x8000 (continue) and runs this ingress again on the possibly modified packet,
+                // skipping the jump, so NAT and routing act on the packet the user program produced.
+                // Bit 15 of ingress.port is the 0x8000 resubmit flag.
+                if (ingress.port[15:15] == 1w0) {
+                    dispatch.apply(hdr, ingress, egress);
+                    if (ingress.user_program != 16w0) {
+                        return;
+                    }
+                }
                 nat.apply(hdr, ingress, egress); // check for ingress nat
             }
         }
