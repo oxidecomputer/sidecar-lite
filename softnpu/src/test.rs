@@ -236,7 +236,7 @@ pub struct OxgMcastOpt {
     payload: Vec<u8>,
 }
 
-fn pipeline_init(pipeline: &mut main_pipeline) {
+pub(crate) fn pipeline_init(pipeline: &mut main_pipeline) {
     // router entry upstream
     // Add a single path for 0.0.0.0/0 pointing at data in slot 2.
     let (key_buf, param_buf) = router_idx_entry("0.0.0.0", 0, 2, 1);
@@ -1532,7 +1532,7 @@ fn scrimlet_ipv6_mcast_hop_limit1_forwarded() -> Result<(), anyhow::Error> {
 // Assert a received frame payload is a geneve-over-IPv6 packet encapsulated
 // toward `target` carrying `vni`, i.e. the end-user multicast packet was
 // NAT-encapsulated to its underlay group.
-fn assert_nat_encap(payload: &[u8], target: &str, vni: u32) {
+pub(crate) fn assert_nat_encap(payload: &[u8], target: &str, vni: u32) {
     let ip = Ipv6Packet::new(payload).expect("outer IPv6 header");
     assert_eq!(
         ip.get_destination(),

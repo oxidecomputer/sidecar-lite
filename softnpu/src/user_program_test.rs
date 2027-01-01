@@ -1,5 +1,5 @@
 use crate::main_pipeline;
-use crate::test::sentinel_route_v4;
+use crate::test::{assert_nat_encap, pipeline_init, sentinel_route_v4};
 use p4_test::dynamic_softnpu::{
     build_jump_key, ternary_ipv4_field, ternary_mac_field, ternary_port_field,
     ternary_u8_field, v4_key, Interface4, JumpMatch, RxFrame, SoftNpu};
@@ -373,6 +373,59 @@ fn user_prog_60() -> Result<(), anyhow::Error> {
 
     assert_eq!(phy60.tx_count(), 0usize);
     assert_eq!(phy60.rx_count(), 14usize); // sent0 .. sent13 (_dropped, _stranded never arrive)
+
+    Ok(())
+}
+
+/// Phase 1: NAT runs after the user program.
+/// Packets to 1.2.3.4 (NAT address from test.rs 'vlan_routing_ingress') are
+/// wrapped in geneve and sent to the sled on phy0.
+/// 
+/// 1st packet: no jump -> NAT -> phy0
+/// 2nd packet: jump (user_program_10) -> return -> NAT -> phy0
+/// 
+
+#[test]
+fn user_prog_nat_ingress() -> Result<(), anyhow::Error> {
+    // sidecar-lite: NAT 1.2.3.4 -> sled (test.rs helper)
+    let mut pipeline = main_pipeline::new(2);
+    pipeline_init(&mut pipeline);
+
+    let mut npu = SoftNpu::new(2, pipeline, false);
+    npu.load_user_program(10, user_program_10::main_pipeline::new(2));
+
+    let phy0 = npu.phy(0); // sled
+    let phy1 = npu.phy(1); // outside
+
+    npu.run();
+
+    let nat_ip  = Ipv4Addr::new(1, 2, 3, 4);
+    let msg     = muffin_man!();
+    let outside = Interface4::new(phy1.clone(), Ipv4Addr::new(8, 8, 8, 8));
+
+    // Baseline: no jump entry yet, normal NAT
+    outside.send_udp(phy0.mac, nat_ip, 100, 1500, msg.0)?;
+    let frames = phy0.recv();
+    assert_eq!(frames.len(), 1);
+    assert_nat_encap(&frames[0].payload, "fd00:1::1", 7777);
+
+    // Now send traffic for 1.2.3.4 to program 10 first
+    npu.add_table_entry(
+        "ingress.dispatch.program_jump",
+        "set_user_program_id",
+        &build_jump_key(&JumpMatch { dst_ipv4: Some(nat_ip), ..Default::default() }),
+        &10u16.to_le_bytes(),
+    );
+
+    // Jump -> no rule -> return -> NAT
+    outside.send_udp(phy0.mac, nat_ip, 100, 1500, msg.1)?;
+    let frames = phy0.recv();
+    assert_eq!(frames.len(), 1);
+    assert_nat_encap(&frames[0].payload, "fd00:1::1", 7777);
+
+    // Traffic counts
+    assert_eq!(phy1.tx_count(), 2usize);
+    assert_eq!(phy1.tx_count(), 2usize);
 
     Ok(())
 }
